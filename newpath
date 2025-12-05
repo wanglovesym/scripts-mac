@@ -1,0 +1,31 @@
+#!/bin/bash
+
+# newpath
+# 将指定目录添加到 PATH（写入 ~/.zshrc），避免重复
+# 用法: newpath <目录路径>
+# 示例: newpath ~/bin
+
+if [ $# -eq 0 ]; then
+    echo "❌ 用法: newpath <目录路径>"
+    echo "   例如: newpath ~/bin"
+    exit 1
+fi
+
+DIR_PATH="$1"
+if [ -d "$DIR_PATH" ]; then
+    DIR_PATH="$(cd "$DIR_PATH" && pwd)"
+else
+    DIR_PATH="$(cd "$(dirname "$DIR_PATH")" && pwd)/$(basename "$DIR_PATH")"
+fi
+
+EXPORT_LINE="export PATH=\"$DIR_PATH:\$PATH"
+
+[ -f "$HOME/.zshrc" ] || touch "$HOME/.zshrc"
+
+if ! grep -Fq "$EXPORT_LINE" "$HOME/.zshrc"; then
+    echo "$EXPORT_LINE\"" >> "$HOME/.zshrc"
+    echo "✅ 已将 '$DIR_PATH' 添加到 ~/.zshrc 的 PATH"
+    echo "💡 请运行: source ~/.zshrc 使更改立即生效"
+else
+    echo "ℹ️  '$DIR_PATH' 已在 PATH 中，无需重复添加"
+fi

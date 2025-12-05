@@ -1,0 +1,301 @@
+#!/bin/bash
+export LC_ALL=en_US.UTF-8
+export LANG=en_US.UTF-8
+# newpy
+# 快速创建带虚拟环境的 Python 练习项目（兼容 macOS Bash 3.2）
+
+show_help() {
+    cat << 'EOF'
+newpy - 快速创建 Python 练习项目（含虚拟环境）
+
+用法:
+  newpy [OPTIONS] <项目名>
+  newpy [OPTIONS] <路径> <项目名>
+  newpy --help | -h
+
+OPTIONS:
+  --git true|false|1|0   是否初始化 Git（默认: false）
+  -g true|false|1|0      简写
+
+说明:
+  - 默认不启用 Git
+  - 交互模式下可选择 Python 版本，输入 0 可取消创建
+  - 严格依赖：必须安装 pip，以及（若启用 Git）git
+EOF
+}
+
+is_dir_empty() {
+    local dir="$1"
+    if [ ! -d "$dir" ]; then
+        return 1
+    fi
+
+    local entries=()
+    while IFS= read -r -d '' entry; do
+        basename_entry="$(basename "$entry")"
+        if [[ "$basename_entry" != ".DS_Store" ]]; then
+            entries+=("$entry")
+        fi
+    done < <(find "$dir" -mindepth 1 -maxdepth 1 -print0 2>/dev/null)
+
+    [ "${#entries[@]}" -eq 0 ]
+}
+
+# === 改进版：兼容所有 Bash 版本，主动扫描 python3.* ===
+find_python_versions() {
+    local seen=()
+
+    IFS=: read -ra DIRS <<< "$PATH"
+    for dir in "${DIRS[@]}"; do
+        [ -d "$dir" ] || continue
+        for exe in "$dir"/python3 "$dir"/python3.*; do
+            if [ -f "$exe" ] && [ -x "$exe" ]; then
+                ver=$("$exe" --version 2>/dev/null)
+                if [[ "$ver" =~ ^Python\ [0-9]+\.[0-9]+ ]]; then
+                    # 提取主次版本用于去重（如 3.9）
+                    mm="${ver#Python }"
+                    mm="${mm%.*}"
+                    
+                    # 去重
+                    local dup=0
+                    for v in "${seen[@]}"; do
+                        if [ "$v" = "$mm" ]; then
+                            dup=1
+                            break
+                        fi
+                    done
+                    if [ "$dup" = "0" ]; then
+                        seen+=("$mm")
+                        # 输出格式: "版本|路径"
+                        printf '%s|%s\n' "$ver" "$exe"
+                    fi
+                fi
+            fi
+        done
+    done
+}
+
+# === 参数解析 ===
+INIT_GIT="false"
+NON_OPTION_ARGS=()
+
+i=1
+while [ $i -le $# ]; do
+    arg="${!i}"
+    next_i=$((i + 1))
+    next_arg="${!next_i}"
+
+    case "$arg" in
+        --help|-h)
+            show_help
+            exit 0
+            ;;
+        --git)
+            if [ $next_i -le $# ]; then
+                case "$next_arg" in
+                    true|1)
+                        INIT_GIT="true"
+                        i=$((i + 2))
+                        continue
+                        ;;
+                    false|0)
+                        INIT_GIT="false"
+                        i=$((i + 2))
+                        continue
+                        ;;
+                    *)
+                        echo "❌ '--git' 的值必须是 true、false、1 或 0"
+                        exit 1
+                        ;;
+                esac
+            else
+                echo "❌ '--git' 需要一个值（true/false/1/0）"
+                exit 1
+            fi
+            ;;
+        -g)
+            if [ $next_i -le $# ]; then
+                case "$next_arg" in
+                    true|1)
+                        INIT_GIT="true"
+                        i=$((i + 2))
+                        continue
+                        ;;
+                    false|0)
+                        INIT_GIT="false"
+                        i=$((i + 2))
+                        continue
+                        ;;
+                    *)
+                        echo "❌ '-g' 的值必须是 true、false、1 或 0"
+                        exit 1
+                        ;;
+                esac
+            else
+                echo "❌ '-g' 需要一个值（true/false/1/0）"
+                exit 1
+            fi
+            ;;
+        *)
+            NON_OPTION_ARGS+=("$arg")
+            ;;
+    esac
+    i=$((i + 1))
+done
+
+# 验证参数
+if [ ${#NON_OPTION_ARGS[@]} -eq 0 ] || [ ${#NON_OPTION_ARGS[@]} -gt 2 ]; then
+    echo "❌ 错误：必须提供 1 个（项目名）或 2 个（路径 + 项目名）非选项参数"
+    echo "   运行 'newpy --help' 查看用法"
+    exit 1
+fi
+
+# 解析路径和项目名
+if [ ${#NON_OPTION_ARGS[@]} -eq 1 ]; then
+    TARGET_DIR="$PWD"
+    PROJECT_NAME="${NON_OPTION_ARGS[0]}"
+elif [ ${#NON_OPTION_ARGS[@]} -eq 2 ]; then
+    TARGET_DIR="${NON_OPTION_ARGS[0]}"
+    PROJECT_NAME="${NON_OPTION_ARGS[1]}"
+    if [ ! -d "$TARGET_DIR" ]; then
+        echo "❌ 路径 '$TARGET_DIR' 不存在或不是一个目录"
+        exit 1
+    fi
+    TARGET_DIR="$(cd "$TARGET_DIR" && pwd)"
+fi
+
+PROJECT_PATH="$TARGET_DIR/$PROJECT_NAME"
+
+# 检查目标是否非空
+if [ -e "$PROJECT_PATH" ]; then
+    if [ -d "$PROJECT_PATH" ]; then
+        if ! is_dir_empty "$PROJECT_PATH"; then
+            echo "❌ 目录 '$PROJECT_NAME' 已存在且非空（路径: $PROJECT_PATH）"
+            echo "   为避免覆盖，请使用其他项目名。"
+            exit 1
+        fi
+    else
+        echo "❌ 文件 '$PROJECT_NAME' 已存在（非目录）：$PROJECT_PATH"
+        exit 1
+    fi
+fi
+
+# === 依赖检查 ===
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "❌ 错误：未找到 'python3'。请安装 Python 3.6+"
+    exit 1
+fi
+
+if ! python3 -m pip --version >/dev/null 2>&1; then
+    echo "❌ 错误：'pip' 不可用。请确保 Python 安装完整（包含 pip）"
+    exit 1
+fi
+
+if [ "$INIT_GIT" = "true" ]; then
+    if ! command -v git >/dev/null 2>&1; then
+        echo "❌ 错误：启用了 Git 初始化，但系统未安装 'git'"
+        exit 1
+    fi
+fi
+
+# === Python 版本选择（返回 version|path 对）（兼容 Bash 3.2）===
+PYTHON_CMD="python3"
+
+if [ -t 0 ] && [ -t 1 ]; then
+    echo "🔍 检测到可用的 Python 版本："
+
+    # 读取 version|path 对
+    py_versions=()
+    py_paths=()
+    while IFS='|' read -r ver path _; do
+        # 清理路径中的非打印字符（防御性）
+        clean_path=$(printf '%s' "$path" | tr -cd '[:print:]\n')
+        if [ -n "$ver" ] && [ -n "$clean_path" ]; then
+            py_versions+=("$ver")
+            py_paths+=("$clean_path")
+        fi
+    done < <(find_python_versions)
+
+    if [ ${#py_versions[@]} -eq 0 ]; then
+        echo "   [0] ❌ 取消创建项目"
+        echo "   [1] 使用默认 python3（可能版本较旧）"
+        while true; do
+            read -rp "请选择 [0-1]（回车默认选 1）: " choice
+            if [ -z "$choice" ]; then choice=1; fi
+            case "$choice" in
+                0)
+                    echo "🛑 用户取消创建项目。"
+                    exit 0
+                    ;;
+                1)
+                    break
+                    ;;
+                *)
+                    echo "❌ 请输入 0 或 1"
+                    ;;
+            esac
+        done
+    else
+        echo "   [0] ❌ 取消创建项目"
+        for i in "${!py_versions[@]}"; do
+            echo "   [$((i + 1))] ${py_versions[i]} （路径: ${py_paths[i]}）"
+        done
+
+        max_choice=${#py_versions[@]}
+        while true; do
+            read -rp "请选择 Python 版本 [0-$max_choice]（回车默认选 1）: " choice
+            if [ -z "$choice" ]; then choice=1; fi
+            if [ "$choice" -eq 0 ]; then
+                echo "🛑 用户取消创建项目。"
+                exit 0
+            elif [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le "$max_choice" ]; then
+                PYTHON_CMD="${py_paths[$((choice - 1))]}"
+                break
+            else
+                echo "❌ 请输入有效数字（0-$max_choice）"
+            fi
+        done
+    fi
+    echo ""
+else
+    echo "🤖 非交互模式，使用默认 python3"
+fi
+
+# === 创建项目 ===
+mkdir -p "$PROJECT_PATH"
+cd "$PROJECT_PATH" || exit 1
+
+echo "🔄 使用 $PYTHON_CMD 创建虚拟环境 .venv ..."
+"$PYTHON_CMD" -m venv .venv
+
+source .venv/bin/activate
+python -m pip install --upgrade pip --quiet
+
+cat > README.md << README
+# $PROJECT_NAME
+
+- 类型：Python 项目
+- 创建时间：$(date "+%Y-%m-%d")
+- Python 版本：$("$PYTHON_CMD" --version 2>/dev/null)
+- 虚拟环境：\`.venv\`
+- Git 初始化：$( [ "$INIT_GIT" = "true" ] && echo "是" || echo "否" )
+- 快速启动：
+  \`\`\`bash
+  cd $PROJECT_PATH
+  source .venv/bin/activate
+  \`\`\`
+README
+
+if [ "$INIT_GIT" = "true" ]; then
+    git init -q
+    echo ".venv/" > .gitignore
+    git add .gitignore README.md
+    git commit -qm "chore: init project"
+    echo "✅ Git 仓库已初始化"
+fi
+
+echo "✅ 项目创建成功！"
+echo "📁 路径: $PROJECT_PATH"
+echo "▶️  进入项目："
+echo "      cd $PROJECT_PATH"
+echo "      source .venv/bin/activate"
